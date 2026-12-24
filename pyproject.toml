@@ -28,7 +28,6 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Framework :: FastAPI",
-    "Framework :: Starlette",
     "Topic :: Security",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
