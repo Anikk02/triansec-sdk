@@ -1,31 +1,33 @@
 # Upgrade guide
 
-## 0.1.3 to 0.1.4
+## Upgrading from 0.1.3 to 0.1.4
 
-Install the SDK from the local source while 0.1.4 is unpublished:
+Install the FastAPI extra:
 
 ```bash
-pip install -e ".[fastapi]"
+python -m pip install --upgrade "triansec[fastapi]==0.1.4"
 ```
 
-### Service URL
+Your existing middleware setup remains compatible. The changes below affect service configuration, decision reporting, and optional caching.
 
-`engine_url` is now retained by `SecurityConfig` and passed to the HTTP client. It can be provided in code or through `TRIANSEC_ENGINE_URL`. URLs must be absolute HTTP or HTTPS URLs and may not contain user credentials.
+### Configure the service URL
 
-### Decision checks and outcomes
+`engine_url` is now retained by `SecurityConfig` and passed to the SDK HTTP client. Set it directly or through `TRIANSEC_ENGINE_URL`. It must be an absolute HTTP or HTTPS URL and cannot include user credentials. If omitted, the SDK uses `https://api.triansec.com`.
 
-Every protected request calls `POST /v1/analyze` by default. After the protected application response is sent, the SDK reports the actual status to `POST /v1/observe` as a best-effort background operation. The analysis pipeline therefore sees the response that actually occurred.
+### Decision and response reporting
 
-The matching backend exposes both routes in `docs/phase_3_implementation.md`. Restart a backend process after updating it so the SDK routes are registered. A backend without these routes is not compatible with this SDK release.
+Each protected request calls `POST /v1/analyze` with the API key in `X-API-Key`. After an allowed request’s application response is sent, the SDK reports the actual response status to `POST /v1/observe` as a best-effort background operation.
+
+The compatible backend must expose both endpoints and implement the contract in the backend’s `docs/phase_3_implementation.md`. Restart the backend after installing the version that registers these routes. A backend without these endpoints is not compatible with SDK 0.1.4.
+
+Block, throttle, and rate-limit decisions return HTTP 429. Allowed requests continue through the application. Engine failures follow `fallback_action`; invalid SDK API keys return a service-authentication error response.
 
 ### Caching and retries
 
-Local decision caching and retries are disabled by default. Enabling retries adds `retry_count` attempts after the first call. Enabling caching is only applied when the request has a resolved `X-TrianSec-User-ID` identity; the cache key is tenant and identity scoped. Cache entries can still reuse an earlier decision until `cache_ttl` expires, so leave caching off when each request must update behavioral history.
+Decision caching and retries are disabled by default. Retries add `retry_count` attempts after the initial service request.
 
-### Enforcement semantics
+When caching is enabled, the SDK caches decisions only for requests with a resolved `X-TrianSec-User-ID` identity. Cache keys include tenant and identity scope, and entries remain reusable until `cache_ttl` expires. Leave caching disabled when each request must reach the security service.
 
-`block`, `throttle`, and `rate_limit` return HTTP 429. `allow` invokes the protected application and reports its returned status after the response is sent. Engine errors follow `fallback_action`. Invalid SDK API keys are configuration failures and return the SDK's service-authentication error response.
+### Runtime support and cleanup
 
-### Python and framework support
-
-Supported runtime: Python 3.8 through 3.12. Supported ASGI integration: Starlette and FastAPI. The core middleware depends on Starlette; install the `fastapi` extra when using FastAPI. CI exercises the declared Python matrix. SDK cleanup hooks are registered through the framework router so current FastAPI versions can run the shutdown cleanup.
+SDK 0.1.4 supports Python 3.8 through 3.12 with FastAPI. Install the `fastapi` extra when using FastAPI. The SDK registers client cleanup through the application router during setup.
