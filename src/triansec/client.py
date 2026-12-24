@@ -9,20 +9,19 @@ security engine. The client handles:
 - Timeout handling
 - Error handling and response validation
 
-The engine URL is HARDCODED in the SDK - clients don't configure it.
+The service base URL is configurable through the SDK settings.
 """
 
 import asyncio
 import json
-import logging
 import time
-from typing import Optional, Dict, Any, List
-from urllib.parse import urljoin
+from typing import Optional, Dict, Any
 
 import httpx
 
 from triansec.constants import (
     API_ENDPOINT_ANALYZE,
+    API_ENDPOINT_OBSERVE,
     API_ENDPOINT_HEALTH,
     DEFAULT_ENGINE_URL,
     DEFAULT_RETRY_COUNT,
@@ -41,7 +40,6 @@ from triansec.exceptions import (
     SecurityEngineInvalidResponseError,
     SecurityEngineTimeoutError,
     SecurityEngineUnavailableError,
-    raise_from_response,
     wrap_exception,
     is_retryable_error,
 )
@@ -50,7 +48,6 @@ from triansec.utils import format_timestamp_iso
 from triansec.models.response import SecurityDecision
 from triansec.utils import (
     calculate_backoff,
-    is_retryable_status_code,
     join_url,
     normalize_url,
 )
@@ -63,11 +60,11 @@ class SecurityClient:
     HTTP client for TrianSec Security Engine.
     
     This client communicates with the security engine to get security decisions.
-    The engine URL is hardcoded in the SDK - clients don't configure it.
+    The service base URL is configurable through the SDK settings.
     
     Attributes:
         api_key: Client's API key (provided by client)
-        engine_url: Security engine URL (hardcoded in SDK)
+        engine_url: Security service base URL
         timeout: Request timeout in seconds
         retry_count: Number of retry attempts
         client: HTTP client instance
@@ -101,7 +98,7 @@ class SecurityClient:
         
         Args:
             api_key: Client's API key (required)
-            engine_url: Security engine URL (defaults to hardcoded URL)
+            engine_url: Security service base URL (defaults to the hosted service)
             timeout: Request timeout in seconds
             retry_count: Number of retry attempts
             enable_debug: Enable debug mode
@@ -126,6 +123,7 @@ class SecurityClient:
         
         # Build endpoints
         self.analyze_endpoint = join_url(self.engine_url, API_ENDPOINT_ANALYZE)
+        self.observe_endpoint = join_url(self.engine_url, API_ENDPOINT_OBSERVE)
         self.health_endpoint = join_url(self.engine_url, API_ENDPOINT_HEALTH)
         
         # Initialize HTTP client
@@ -235,7 +233,6 @@ class SecurityClient:
                         f"Analyze response: "
                         f"action={decision.action}, "
                         f"risk={decision.risk_score:.2f}, "
-                        f"trust={decision.trust_score:.2f}, "
                         f"request_uuid={request_uuid}"
                     )
                 
@@ -267,6 +264,10 @@ class SecurityClient:
                     f"request_uuid={request_uuid}"
                 )
                 raise
+
+            except SecurityEngineError:
+                # Preserve malformed-response and service error types for callers.
+                raise
                 
             except Exception as e:
                 last_error = e
@@ -296,6 +297,49 @@ class SecurityClient:
             request_uuid=request_uuid,
         )
     
+    async def observe(
+        self,
+        request_data: Dict[str, Any],
+        decision: SecurityDecision,
+        status_code: int,
+        decision_latency_ms: Optional[float] = None,
+    ) -> bool:
+        """Report the protected application's observed response asynchronously.
+
+        This call is used by the SDK middleware after the application response
+        has been sent. It is best-effort and must never alter that response.
+        """
+        payload = {
+            "request_uuid": decision.request_uuid,
+            "identity_id": decision.identity_id,
+            "request_data": request_data,
+            "status_code": status_code,
+            "action": decision.action,
+            "reason": decision.reason[0] if decision.reason else None,
+            "risk_score": decision.risk_score,
+            "request_count": decision.request_count,
+            "historical_suspicion": decision.historical_suspicion,
+            "max_requests": decision.max_requests,
+            "window_seconds": decision.window_seconds,
+            "decision_context": decision.decision_context,
+            "decision_latency_ms": decision_latency_ms,
+        }
+        try:
+            response = await self.client.post(
+                self.observe_endpoint,
+                json=payload,
+                headers={HEADER_REQUEST_UUID: decision.request_uuid},
+            )
+            response.raise_for_status()
+            return bool(response.json().get("accepted", False))
+        except Exception as exc:
+            logger.warning(
+                "Could not report observed response to TrianSec: %s | req_uuid=%s",
+                exc,
+                decision.request_uuid,
+            )
+            return False
+
     async def health_check(self) -> bool:
         """
         Check if the security engine is healthy.
@@ -521,7 +565,7 @@ class SecurityClient:
             )
         
         # Validate action value
-        if data["action"] not in ["allow", "block", "throttle"]:
+        if data["action"] not in ["allow", "block", "throttle", "rate_limit"]:
             raise SecurityEngineInvalidResponseError(
                 message=f"Invalid action value: {data['action']}",
                 response_body=json.dumps(data)[:500],
@@ -529,6 +573,14 @@ class SecurityClient:
                 validation_errors=[f"Invalid action: {data['action']}"],
             )
         
+        if request_uuid and data.get("request_uuid") != request_uuid:
+            raise SecurityEngineInvalidResponseError(
+                message="Response request_uuid does not match the submitted request",
+                response_body=json.dumps(data)[:500],
+                request_uuid=request_uuid,
+                validation_errors=["Mismatched request_uuid"],
+            )
+
         # Create SecurityDecision object
         try:
             return SecurityDecision(**data)
@@ -617,7 +669,7 @@ def create_client(
     
     Args:
         api_key: Client's API key
-        engine_url: Security engine URL (defaults to hardcoded URL)
+        engine_url: Security service base URL (defaults to the hosted service)
         timeout: Request timeout in seconds
         retry_count: Number of retry attempts
         enable_debug: Enable debug mode

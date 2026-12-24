@@ -9,14 +9,13 @@ The SDK extracts:
 - IP address
 - User-Agent
 - Request path and method
-- Headers (including API key)
-- Cookies (including identity_id from X-TrianSec-User-ID)
-- Query parameters
+- Selected non-secret headers
+- The X-TrianSec-User-ID cookie only
 
-The server uses these to resolve identity and set cookies when needed.
+The API key is sent only in the X-API-Key authentication header. Other
+cookies, query values, and request body content are not forwarded.
 """
 
-import logging
 from datetime import datetime
 from typing import Optional, Dict, Any
 from fastapi import Request
@@ -83,13 +82,7 @@ def extract_request_data(request: Request) -> Dict[str, Any]:
     headers = _extract_headers(request)
     
     # ── 7. Extract Cookies ─────────────────────────────────────────────────
-    cookies = _extract_cookies(request)
-    
-    # ── 8. Extract Query Params ────────────────────────────────────────────
-    query_params = _extract_query_params(request)
-    
-    # ── 9. Extract Body Preview (optional) ────────────────────────────────
-    body_preview = _extract_body_preview(request)
+    cookies = _extract_identity_cookie(request)
     
     # Build result
     result = {
@@ -97,16 +90,11 @@ def extract_request_data(request: Request) -> Dict[str, Any]:
         "user_agent": user_agent,
         "endpoint": endpoint,
         "method": method,
-        "api_key": api_key,              # Server validates this
         "identity_id": identity_id,      # Server uses this to resolve identity
         "headers": headers,
         "cookies": cookies,
-        "query_params": query_params,
         "timestamp": datetime.utcnow().isoformat(),
     }
-    
-    if body_preview:
-        result["body_preview"] = body_preview
     
     logger.debug(
         f"Request data extracted: ip={ip}, "
@@ -212,56 +200,26 @@ def _extract_identity_id_from_cookie(request: Request) -> Optional[str]:
 
 
 def _extract_headers(request: Request) -> Dict[str, str]:
-    """
-    Extract relevant headers from request.
-    
-    Excludes sensitive headers (authorization, api-key, cookie).
-    """
-    exclude = [
-        "authorization",
-        "x-api-key",
-        "cookie",
-        "set-cookie",
-    ]
-    
-    headers = {}
-    for key, value in request.headers.items():
-        if key.lower() not in exclude:
-            headers[key] = value
-    
-    return headers
+    """Forward only headers consumed as behavioral signals by the backend."""
+    allowed = {
+        "accept", "accept-language", "accept-encoding", "origin", "referer",
+        "dnt", "connection", "cache-control", "sec-ch-ua",
+        "sec-ch-ua-platform", "sec-ch-ua-platform-version", "sec-ch-ua-arch",
+        "sec-ch-ua-bitness", "sec-ch-ua-full-version", "sec-ch-ua-mobile",
+        "sec-ch-ua-model", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site",
+        "x-timezone", "x-screen-resolution", "x-color-depth",
+    }
+    return {
+        key.lower(): value[:2048]
+        for key, value in request.headers.items()
+        if key.lower() in allowed
+    }
 
 
-def _extract_cookies(request: Request) -> Dict[str, str]:
-    """Extract cookies from request."""
-    return dict(request.cookies)
-
-
-def _extract_query_params(request: Request) -> Dict[str, str]:
-    """Extract query parameters from request."""
-    return dict(request.query_params)
-
-
-def _extract_body_preview(request: Request) -> Optional[str]:
-    """
-    Extract a preview of the request body.
-    
-    Only for logging/debugging, not for analysis.
-    """
-    try:
-        if hasattr(request, "_body"):
-            body = request._body
-            if body:
-                import json
-                try:
-                    data = json.loads(body)
-                    return json.dumps(data)[:500]
-                except Exception:
-                    return str(body)[:500]
-    except Exception:
-        pass
-    
-    return None
+def _extract_identity_cookie(request: Request) -> Dict[str, str]:
+    """Forward only the non-secret cookie used for TrianSec identity continuity."""
+    value = request.cookies.get(COOKIE_USER_ID)
+    return {COOKIE_USER_ID: value} if value else {}
 
 
 # ============================================================

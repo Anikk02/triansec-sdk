@@ -21,10 +21,14 @@ Example:
     async def root():
         return {"message": "Protected by TrianSec"}
 
-Version: 0.1.3
+Version: 0.1.4
 """
 
-__version__: str = "0.1.3"
+from __future__ import annotations
+
+from typing import Dict, List
+
+__version__: str = "0.1.4"
 __title__: str = "triansec"
 __description__:str = "TrianSec API Security SDK"
 __author__: str = "Aniket Paswan"
@@ -98,7 +102,7 @@ from triansec.utils import (
     sanitize_input,
 )
 
-__all__: list[str] = [
+__all__: List[str] = [
     # Version
     "__version__",
     "__title__",
@@ -241,7 +245,7 @@ def get_version() -> str:
     return __version__
 
 
-def get_info() -> dict[str, str]:
+def get_info() -> Dict[str, str]:
     """
     Get package information.
     
@@ -270,7 +274,7 @@ async def close() -> None:
     """
     Clean up SDK resources.
     
-    Closes the global HTTP client and cache if they exist.
+    Clears the SDK global decision cache. Installed middleware clients are closed by app shutdown.
     Should be called when the application is shutting down.
     
     Examples:
@@ -279,10 +283,6 @@ async def close() -> None:
         ... async def shutdown():
         ...     await triansec.close()
     """
-    try:
-        cache = get_global_cache()
-    except Exception:
-        pass
-    
+    clear_global_cache()
     logger = get_logger(__name__)
     logger.info("TrianSec SDK closed")

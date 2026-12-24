@@ -42,10 +42,6 @@ class RequestData(BaseModel):
         None,
         description="Identity fingerprint"
     )
-    api_key: Optional[str] = Field(
-        None,
-        description="API key from headers"
-    )
     identity_id: Optional[str] = Field(
         None,
         description="Identity ID from cookie"
@@ -76,7 +72,7 @@ class SecurityDecision(BaseModel):
     All internal scores (trust, risk, suspicion) stay on the server.
     """
     
-    action: Literal["allow", "block", "throttle"] = Field(
+    action: Literal["allow", "block", "throttle", "rate_limit"] = Field(
         ...,
         description="Security action to take"
     )
@@ -96,6 +92,15 @@ class SecurityDecision(BaseModel):
         None,
         description="Retry-After seconds (if action is 'throttle')"
     )
+    risk_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    request_count: int = Field(default=0, ge=0)
+    historical_suspicion: float = Field(default=0.0, ge=0.0, le=1.0)
+    max_requests: int = Field(default=60, gt=0)
+    window_seconds: int = Field(default=60, gt=0)
+    decision_context: Dict[str, Any] = Field(default_factory=dict)
+    identity_id: Optional[str] = None
+    set_identity_cookie: bool = False
+    identity_cookie_value: Optional[str] = None
 
 
 # ============================================================

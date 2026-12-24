@@ -177,5 +177,7 @@ build/
 # Ruff cache
 .ruff_cache/
 
-# Pre-commit
-.pre-commit-config.yaml
+
+# Standalone package archives
+*.whl
+*.tar.gz

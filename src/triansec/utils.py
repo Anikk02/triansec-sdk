@@ -9,11 +9,10 @@ This module contains helper functions for:
 - Common operations
 """
 
-import time
 import json
 import hashlib
 import re
-from typing import Optional, Dict, Any, List, Union
+from typing import Optional, Dict, Any, Union
 from datetime import datetime, timezone
 from ipaddress import ip_address, IPv4Address, IPv6Address
 
@@ -22,7 +21,6 @@ from triansec.constants import (
     BLOCK_TTL_MAX_SECONDS,
     DEFAULT_IP,
     DEFAULT_USER_AGENT,
-    DEFAULT_FINGERPRINT,
     SENSITIVE_HEADERS,
     MAX_BODY_PREVIEW_SIZE,
     API_KEY_PATTERN,

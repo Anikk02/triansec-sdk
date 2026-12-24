@@ -33,7 +33,6 @@ from triansec.constants import (
     DEFAULT_CACHE_MAXSIZE,
 )
 from triansec.logger import get_logger
-from triansec.exceptions import ConfigurationError
 from triansec.middleware import TriAnSec as TriAnSecMiddleware
 
 logger = get_logger(__name__)
@@ -76,13 +75,13 @@ class TriAnSec:
         self,
         api_key: str,
         engine_url: Optional[str] = None,
-        timeout: int = DEFAULT_TIMEOUT,
-        retry_count: int = DEFAULT_RETRY_COUNT,
-        fallback_action: Literal["allow", "block"] = DEFAULT_FALLBACK_ACTION,
-        enable_cache: bool = True,
-        cache_ttl: int = DEFAULT_CACHE_TTL,
-        cache_maxsize: int = DEFAULT_CACHE_MAXSIZE,
-        enable_debug: bool = False,
+        timeout: Optional[int] = None,
+        retry_count: Optional[int] = None,
+        fallback_action: Optional[Literal["allow", "block"]] = None,
+        enable_cache: Optional[bool] = None,
+        cache_ttl: Optional[int] = None,
+        cache_maxsize: Optional[int] = None,
+        enable_debug: Optional[bool] = None,
         bypass_paths: Optional[List[str]] = None,
         config: Optional[SecurityConfig] = None,
         **kwargs,
@@ -92,14 +91,14 @@ class TriAnSec:
         
         Args:
             api_key: TrianSec API key (required)
-            engine_url: Security engine URL (defaults to hardcoded URL)
+            engine_url: Security service base URL (defaults to the hosted service)
             timeout: Request timeout in seconds (default: 5)
-            retry_count: Number of retry attempts (default: 3)
+            retry_count: Number of additional retry attempts (default: 0)
             fallback_action: Action when engine is unreachable
                            - "allow": Fail open - let requests through (RECOMMENDED)
                            - "block": Fail closed - block all requests (high-security only)
                            Default: "allow"
-            enable_cache: Enable local decision caching (default: True)
+            enable_cache: Enable local decision caching (default: False)
             cache_ttl: Cache TTL in seconds (default: 300)
             cache_maxsize: Maximum cache entries (default: 1000)
             enable_debug: Enable debug mode (default: False)
@@ -144,17 +143,17 @@ class TriAnSec:
                 self.config.api_key = api_key
             if engine_url:
                 self.config.engine_url = engine_url
-            if timeout:
+            if timeout is not None:
                 self.config.timeout = timeout
-            if retry_count:
+            if retry_count is not None:
                 self.config.retry_count = retry_count
-            if fallback_action:
+            if fallback_action is not None:
                 self.config.fallback_action = fallback_action
             if enable_cache is not None:
                 self.config.enable_cache = enable_cache
-            if cache_ttl:
+            if cache_ttl is not None:
                 self.config.cache_ttl = cache_ttl
-            if cache_maxsize:
+            if cache_maxsize is not None:
                 self.config.cache_maxsize = cache_maxsize
             if enable_debug is not None:
                 self.config.enable_debug = enable_debug
@@ -164,6 +163,7 @@ class TriAnSec:
         self.config.raise_if_invalid()
         self._middleware = None
         self._installed = False
+        self._shutdown_registered = False
         
         logger.info(
             f"TriAnSec initialized: "
@@ -202,6 +202,12 @@ class TriAnSec:
         )
         
         self._installed = True
+
+        async def close_installed_middleware() -> None:
+            await self._close_app_middleware(app)
+
+        app.router.add_event_handler("shutdown", close_installed_middleware)
+        self._shutdown_registered = True
         
         logger.info(
             f"TriAnSec installed: "
@@ -257,28 +263,25 @@ class TriAnSec:
     # ============================================================
     
     def add_shutdown_handler(self, app: FastAPI) -> "TriAnSec":
-        """
-        Add shutdown handler for cleanup.
-        
-        Args:
-            app: FastAPI application instance
-        
-        Returns:
-            self: For method chaining
-        
-        Examples:
-            >>> app = FastAPI()
-            >>> security = TriAnSec(api_key="ts_live_xxxxx")
-            >>> security.install(app)
-            >>> security.add_shutdown_handler(app)
-        """
-        @app.on_event("shutdown")
-        async def _shutdown_handler():
-            await self.close()
-        
-        logger.info("Shutdown handler added")
+        """Register cleanup if installation has not already done so."""
+        if not self._shutdown_registered:
+            async def close_installed_middleware() -> None:
+                await self._close_app_middleware(app)
+
+            app.router.add_event_handler("shutdown", close_installed_middleware)
+            self._shutdown_registered = True
         return self
-    
+
+    async def _close_app_middleware(self, app: FastAPI) -> None:
+        """Find and close this SDK middleware instance in the ASGI stack."""
+        current = getattr(app, "middleware_stack", None)
+        while current is not None:
+            if isinstance(current, TriAnSecMiddleware):
+                self._middleware = current
+                break
+            current = getattr(current, "app", None)
+        await self.close()
+
     async def close(self) -> None:
         """Close security resources."""
         if self._middleware:
@@ -364,7 +367,7 @@ def setup_security(
     timeout: int = DEFAULT_TIMEOUT,
     retry_count: int = DEFAULT_RETRY_COUNT,
     fallback_action: Literal["allow", "block"] = DEFAULT_FALLBACK_ACTION,
-    enable_cache: bool = True,
+    enable_cache: Optional[bool] = None,
     cache_ttl: int = DEFAULT_CACHE_TTL,
     cache_maxsize: int = DEFAULT_CACHE_MAXSIZE,
     enable_debug: bool = False,
@@ -385,11 +388,11 @@ def setup_security(
         api_key: TrianSec API key (required)
         engine_url: Security engine URL
         timeout: Request timeout in seconds (default: 5)
-        retry_count: Number of retry attempts (default: 3)
+        retry_count: Number of additional retry attempts (default: 0)
         fallback_action: Fallback action (default: "allow")
                        - "allow": Fail open (RECOMMENDED)
                        - "block": Fail closed (high-security only)
-        enable_cache: Enable local caching (default: True)
+        enable_cache: Enable local caching (default: False)
         cache_ttl: Cache TTL in seconds (default: 300)
         cache_maxsize: Maximum cache entries (default: 1000)
         enable_debug: Enable debug mode (default: False)

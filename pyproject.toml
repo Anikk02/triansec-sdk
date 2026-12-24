@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "triansec"
-version = "0.1.3"
+version = "0.1.4"
 description = "TrianSec API Security SDK"
 readme = "README.md"
 license = {text = "MIT"}
@@ -28,6 +28,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Framework :: FastAPI",
+    "Framework :: Starlette",
     "Topic :: Security",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
@@ -54,9 +55,9 @@ fastapi = ["fastapi>=0.100.0"]
 [project.urls]
 Homepage = "https://triansec.com"
 Documentation = "https://docs.triansec.com"
-Repository = "https://github.com/triansec/triansec-sdk"
-Issues = "https://github.com/triansec/triansec-sdk/issues"
-Changelog = "https://github.com/triansec/triansec-sdk/blob/main/CHANGELOG.md"
+Repository = "https://github.com/Anikk02/triansec-sdk"
+Issues = "https://github.com/Anikk02/triansec-sdk/issues"
+Changelog = "https://github.com/Anikk02/triansec-sdk/blob/main/CHANGELOG.md"
 
 # ✅ Package discovery configuration
 [tool.setuptools.packages.find]

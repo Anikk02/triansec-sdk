@@ -16,12 +16,15 @@ Usage:
     )
 """
 
+import hashlib
+import json
 import time
 import uuid
 from typing import Optional, List, Literal, Callable, Awaitable, Tuple
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
+from starlette.background import BackgroundTask
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from triansec.cache import cache_decision, get_cached_decision
@@ -35,7 +38,6 @@ from triansec.constants import (
 )
 from triansec.exceptions import (
     AuthenticationError,
-    ConfigurationError,
     SecurityEngineError,
 )
 from triansec.identity.resolver import extract_request_data
@@ -91,9 +93,9 @@ class TriAnSec(BaseHTTPMiddleware):
         api_key: Optional[str] = None,
         engine_url: Optional[str] = None,
         timeout: int = DEFAULT_TIMEOUT,
-        retry_count: int = 3,
+        retry_count: int = 0,
         fallback_action: Literal["allow", "block"] = DEFAULT_FALLBACK_ACTION,
-        enable_cache: bool = True,
+        enable_cache: bool = False,
         cache_ttl: int = DEFAULT_CACHE_TTL,
         cache_maxsize: int = 1000,
         enable_debug: bool = False,
@@ -107,7 +109,7 @@ class TriAnSec(BaseHTTPMiddleware):
         Args:
             app: FastAPI/Starlette application instance
             api_key: TrianSec API key (can be loaded from config)
-            engine_url: Security engine URL (defaults to hardcoded URL)
+            engine_url: Security service base URL (defaults to the hosted service)
             timeout: Request timeout in seconds
             retry_count: Number of retry attempts
             fallback_action: Action when engine is unreachable ("allow" or "block")
@@ -157,8 +159,8 @@ class TriAnSec(BaseHTTPMiddleware):
         # Use default bypass paths if none provided
         self.bypass_paths = self.config.bypass_paths or CONTROL_PLANE_PREFIXES
 
-        # Cache TTL in seconds (convert to milliseconds for cachetools)
-        self.cache_ttl_ms = self.config.cache_ttl * 1000
+        # The local cache stores TTL values in seconds.
+        self.cache_ttl_seconds = self.config.cache_ttl
 
         logger.info(
             f"TriAnSec middleware initialized: "
@@ -184,7 +186,7 @@ class TriAnSec(BaseHTTPMiddleware):
         5. Return response to client
 
         All heavy processing (feature engineering, risk scoring, reputation updates)
-        happens on the security engine server, ensuring sub-15ms latency for the SDK.
+        happens on the security engine server. Network latency depends on the configured service and deployment.
 
         Args:
             request: FastAPI Request object
@@ -228,13 +230,16 @@ class TriAnSec(BaseHTTPMiddleware):
             timings['identity_extraction'] = time.time() - t0
 
             # ── 3. FAST DECISION PATH: CHECK CACHE ──────────────────────────
-            if self.config.enable_cache:
+            if self.config.enable_cache and request_data.get("identity_id"):
                 t0 = time.time()
                 cache_key = self._generate_cache_key(request_data)
                 cached_decision = get_cached_decision(cache_key)
 
                 if cached_decision is not None:
-                    decision = cached_decision
+                    decision = SecurityDecision.model_validate({
+                        **cached_decision.model_dump(),
+                        "request_uuid": request_uuid,
+                    })
                     from_cache = True
                     timings['cache_check'] = time.time() - t0
                     logger.debug(f"Fast path cache HIT: {cache_key}")
@@ -250,9 +255,9 @@ class TriAnSec(BaseHTTPMiddleware):
                     timings['engine_fast_path'] = time.time() - t0
 
                     # Cache decision for future fast path lookups
-                    if self.config.enable_cache:
+                    if self.config.enable_cache and request_data.get("identity_id"):
                         cache_key = self._generate_cache_key(request_data)
-                        cache_decision(cache_key, decision, ttl=self.cache_ttl_ms)
+                        cache_decision(cache_key, decision, ttl=self.cache_ttl_seconds)
 
                     logger.debug(
                         f"Fast path decision received: action={decision.action} | "
@@ -295,16 +300,23 @@ class TriAnSec(BaseHTTPMiddleware):
 
             # Apply fast decision
             if decision.action == "block":
-                return await self._handle_block(
+                response = await self._handle_block(
                     request=request,
                     decision=decision,
                     request_uuid=request_uuid,
                     start_time=start_time,
                     timings=timings,
                 )
-
-            if decision.action == "throttle":
-                return await self._handle_throttle(
+            elif decision.action in ("throttle", "rate_limit"):
+                response = await self._handle_throttle(
+                    request=request,
+                    decision=decision,
+                    request_uuid=request_uuid,
+                    start_time=start_time,
+                    timings=timings,
+                )
+            else:
+                response = await self._handle_allow(
                     request=request,
                     call_next=call_next,
                     decision=decision,
@@ -313,15 +325,14 @@ class TriAnSec(BaseHTTPMiddleware):
                     timings=timings,
                 )
 
-            # ALLOW
-            return await self._handle_allow(
-                request=request,
-                call_next=call_next,
+            self._set_identity_cookie(response, decision, request.url.scheme)
+            self._queue_observation(
+                response=response,
+                request_data=request_data,
                 decision=decision,
-                request_uuid=request_uuid,
-                start_time=start_time,
-                timings=timings,
+                decision_latency_ms=timings.get("engine_fast_path", 0.0) * 1000,
             )
+            return response
 
         except Exception as e:
             logger.exception(f"Unexpected middleware error: {e} | req_uuid={request_uuid}")
@@ -397,38 +408,37 @@ class TriAnSec(BaseHTTPMiddleware):
     async def _handle_throttle(
         self,
         request: Request,
-        call_next: Callable[[Request], Awaitable[Response]],
         decision: SecurityDecision,
         request_uuid: str,
         start_time: float,
         timings: dict,
-    ) -> Response:
-        """Handle THROTTLE decision - add throttle headers and pass through."""
-        t0 = time.time()
-        response = await call_next(request)
-        timings['call_next'] = time.time() - t0
+    ) -> JSONResponse:
+        """Reject throttle and mechanical rate-limit decisions with 429."""
         process_time = time.time() - start_time
-
         retry_after = decision.retry_after or 60
-        response.headers["X-Request-UUID"] = request_uuid
-        response.headers["X-Process-Time"] = f"{process_time:.4f}"
-        response.headers["X-Security-Status"] = "throttle"
-        response.headers["X-Throttled"] = "true"
-        response.headers["X-RateLimit-Limit"] = "100"
-        response.headers["X-RateLimit-Remaining"] = "0"
-        response.headers["X-RateLimit-Reset"] = str(retry_after)
-        response.headers["Retry-After"] = str(retry_after)
-
-        timings['total'] = process_time
-
+        action = decision.action
+        content = {
+            "detail": decision.reason[0] if decision.reason else "Request rate limited by security policy",
+            "request_uuid": request_uuid,
+            "retry_after": retry_after,
+        }
+        headers = {
+            "X-Request-UUID": request_uuid,
+            "X-Process-Time": f"{process_time:.4f}",
+            "X-Security-Status": action,
+            "X-RateLimit-Remaining": "0",
+            "X-RateLimit-Reset": str(retry_after),
+            "Retry-After": str(retry_after),
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+        }
+        if action == "throttle":
+            headers["X-Throttled"] = "true"
+        timings["total"] = process_time
         logger.info(
-            f"THROTTLE: {request.url.path} | "
-            f"total={process_time:.3f}s | "
-            f"retry_after={retry_after} | "
-            f"req_uuid={request_uuid}"
+            "%s: %s | total=%.3fs | retry_after=%s | req_uuid=%s",
+            action.upper(), request.url.path, process_time, retry_after, request_uuid,
         )
-
-        return response
+        return JSONResponse(status_code=429, content=content, headers=headers)
 
     async def _handle_block(
         self,
@@ -472,6 +482,48 @@ class TriAnSec(BaseHTTPMiddleware):
             content=content,
             headers=headers,
         )
+
+    def _set_identity_cookie(
+        self,
+        response: Response,
+        decision: SecurityDecision,
+        request_scheme: str,
+    ) -> None:
+        """Set the backend-issued identity cookie on the protected app domain."""
+        if decision.set_identity_cookie and decision.identity_cookie_value:
+            response.set_cookie(
+                key="X-TrianSec-User-ID",
+                value=decision.identity_cookie_value,
+                max_age=365 * 24 * 60 * 60,
+                httponly=True,
+                secure=request_scheme == "https",
+                samesite="lax",
+                path="/",
+            )
+
+    def _queue_observation(
+        self,
+        response: Response,
+        request_data: dict,
+        decision: SecurityDecision,
+        decision_latency_ms: float,
+    ) -> None:
+        """Report the real app response after it is sent, outside user RTT."""
+        previous_background = getattr(response, "background", None)
+
+        async def report_observed_response() -> None:
+            try:
+                if previous_background is not None:
+                    await previous_background()
+            finally:
+                await self.client.observe(
+                    request_data=request_data,
+                    decision=decision,
+                    status_code=response.status_code,
+                    decision_latency_ms=decision_latency_ms,
+                )
+
+        response.background = BackgroundTask(report_observed_response)
 
     # ── ERROR HANDLERS ──────────────────────────────────────────────────────
 
@@ -559,7 +611,7 @@ class TriAnSec(BaseHTTPMiddleware):
             )
 
         # Allow through (fail open) with warning
-        logger.warning(f"FALLBACK ALLOW: Authentication failed, allowing request through")
+        logger.warning("FALLBACK ALLOW: Authentication failed, allowing request through")
         return JSONResponse(
             status_code=503,
             content={
@@ -614,11 +666,17 @@ class TriAnSec(BaseHTTPMiddleware):
         return False
 
     def _generate_cache_key(self, request_data: dict) -> str:
-        """Generate cache key from request data."""
-        fingerprint = request_data.get("fingerprint", "")
-        endpoint = request_data.get("endpoint", "")
-        method = request_data.get("method", "")
-        return f"triansec:decision:{fingerprint}:{method}:{endpoint}"
+        """Build a tenant and resolved-identity scoped key without exposing secrets."""
+        identity_scope = {
+            "api_key": self.config.api_key,
+            "identity_id": request_data.get("identity_id", ""),
+        }
+        digest = hashlib.sha256(
+            json.dumps(identity_scope, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        endpoint = request_data.get("endpoint", "/")
+        method = request_data.get("method", "GET")
+        return f"triansec:decision:{digest}:{method}:{endpoint}"
 
     # ── CLEANUP ─────────────────────────────────────────────────────────────
 

@@ -9,19 +9,18 @@ Configuration can be loaded from:
 
 IMPORTANT ARCHITECTURE NOTES:
     - The SDK is a THIN CLIENT - it doesn't make security decisions
-    - The ENGINE URL is HARDCODED in the SDK - clients don't configure it
-    - YOU (TrianSec) control where the security engine is hosted
-    - Clients ONLY provide their API key and optional settings
+    - The service URL can target production, staging, or local development
+    - Clients provide an API key and explicit request behavior settings
     - API keys are provided by clients in request headers (X-API-Key)
     - SDK forwards API keys to YOUR security engine for validation
 
 Environment Variables (for YOUR internal testing ONLY - NOT for clients):
-    TRIANSEC_ENGINE_URL: Override engine URL (default: https://api.triansec.com)
+    TRIANSEC_ENGINE_URL: Engine URL (default: https://api.triansec.com)
     TRIANSEC_TIMEOUT: Request timeout in seconds (default: 5)
-    TRIANSEC_RETRY_COUNT: Number of retry attempts (default: 3)
+    TRIANSEC_RETRY_COUNT: Number of retry attempts (default: 0)
     TRIANSEC_FALLBACK_ACTION: Fallback action "allow" or "block" (default: "allow")
-    TRIANSEC_CACHE_ENABLED: Enable local caching (default: true)
-    TRIANSEC_CACHE_TTL: Cache TTL in seconds (default: 300)
+    TRIANSEC_CACHE_ENABLED: Enable local decision caching (default: false)
+    TRIANSEC_CACHE_TTL: Cache TTL in seconds (default: 300; only applies when caching is enabled)
     TRIANSEC_DEBUG: Enable debug mode (default: false)
     TRIANSEC_LOG_LEVEL: Log level (default: INFO)
     TRIANSEC_LOG_FORMAT: Log format "text" or "json" (default: "text")
@@ -54,6 +53,7 @@ from urllib.parse import urlparse
 
 from triansec.constants import (
     DEFAULT_ENGINE_URL,
+    ENV_ENGINE_URL,
     DEFAULT_TIMEOUT,
     DEFAULT_CACHE_TTL,
     DEFAULT_FALLBACK_ACTION,
@@ -85,7 +85,7 @@ class SecurityConfig:
     
     IMPORTANT ARCHITECTURE NOTES:
         - The SDK is a THIN CLIENT - it doesn't make decisions
-        - The ENGINE URL is HARDCODED in the SDK - clients don't configure it
+        - The service URL defaults to the hosted endpoint and can be overridden
         - YOU (TrianSec) control where the security engine is hosted
         - Clients ONLY provide their API key and optional settings
     
@@ -109,11 +109,11 @@ class SecurityConfig:
         
         # Optional client settings
         timeout: Request timeout in seconds (default: 5)
-        retry_count: Number of retry attempts (default: 3)
+        retry_count: Number of additional retry attempts (default: 0)
         fallback_action: Action when engine is unreachable (default: "allow")
                        - "allow": Fail open - let requests through (recommended)
                        - "block": Fail closed - block all requests
-        enable_cache: Enable local decision caching (default: true)
+        enable_cache: Enable local decision caching (default: false)
         cache_ttl: Cache TTL in seconds (default: 300)
         cache_maxsize: Maximum cache size (number of entries) (default: 1000)
         enable_debug: Enable debug mode (default: false)
@@ -123,14 +123,14 @@ class SecurityConfig:
         extra: Additional configuration options (for future use)
     
     Note:
-        engine_url is NOT in config - it's hardcoded in constants.py
-        Clients should NEVER configure engine_url
+        engine_url defaults to the hosted service and can be overridden for staging or local use
     """
     
     # ============================================================
     # CLIENT PROVIDES THIS
     # ============================================================
     api_key: str
+    engine_url: str = DEFAULT_ENGINE_URL
     
     # ============================================================
     # OPTIONAL CLIENT SETTINGS
@@ -141,7 +141,7 @@ class SecurityConfig:
     # ⚠️ Default: "allow" (Fail Open - recommended for most use cases)
     fallback_action: Literal["allow", "block"] = DEFAULT_FALLBACK_ACTION
     
-    enable_cache: bool = True
+    enable_cache: bool = False
     cache_ttl: int = DEFAULT_CACHE_TTL
     cache_maxsize: int = DEFAULT_CACHE_MAXSIZE
     enable_debug: bool = False
@@ -151,8 +151,6 @@ class SecurityConfig:
     extra: Dict[str, Any] = field(default_factory=dict)
     
     # ============================================================
-    # ⚠️ NOT IN CONFIG - CLIENTS DON'T SET THIS!
-    # engine_url is hardcoded in constants.py
     # ============================================================
     
     def __post_init__(self):
@@ -163,7 +161,7 @@ class SecurityConfig:
         """
         Validate configuration values.
         
-        Note: engine_url is NOT validated here because it's hardcoded.
+        The engine URL must use HTTP or HTTPS and cannot include credentials.
         
         Raises:
             ConfigurationError: If any configuration is invalid
@@ -176,6 +174,19 @@ class SecurityConfig:
             )
         
         # Validate timeout
+        parsed_engine_url = urlparse(self.engine_url)
+        if parsed_engine_url.scheme not in ("http", "https") or not parsed_engine_url.netloc:
+            raise ConfigurationError(
+                "Engine URL must be an absolute HTTP or HTTPS URL",
+                config_key="engine_url",
+                config_value=self.engine_url,
+            )
+        if parsed_engine_url.username or parsed_engine_url.password:
+            raise ConfigurationError(
+                "Engine URL must not include credentials",
+                config_key="engine_url",
+            )
+
         if self.timeout <= 0:
             raise ConfigurationError(
                 f"Timeout must be positive: {self.timeout}",
@@ -238,16 +249,15 @@ class SecurityConfig:
         Environment Variables:
             TRIANSEC_API_KEY: Client's API key (required)
             TRIANSEC_TIMEOUT: Request timeout (default: 5)
-            TRIANSEC_RETRY_COUNT: Retry count (default: 3)
+            TRIANSEC_RETRY_COUNT: Retry count (default: 0)
             TRIANSEC_FALLBACK_ACTION: Fallback action (default: "allow")
-            TRIANSEC_CACHE_ENABLED: Enable cache (default: true)
+            TRIANSEC_CACHE_ENABLED: Enable cache (default: false)
             TRIANSEC_CACHE_TTL: Cache TTL (default: 300)
             TRIANSEC_DEBUG: Debug mode (default: false)
             TRIANSEC_LOG_LEVEL: Log level (default: INFO)
             TRIANSEC_LOG_FORMAT: Log format (default: "text")
         
-        Note: TRIANSEC_ENGINE_URL is for internal testing only.
-        Clients should NEVER set this.
+        TRIANSEC_ENGINE_URL selects the service base URL.
         
         Returns:
             SecurityConfig instance
@@ -261,10 +271,11 @@ class SecurityConfig:
         """
         return cls(
             api_key=os.getenv("TRIANSEC_API_KEY", ""),
+            engine_url=os.getenv(ENV_ENGINE_URL, DEFAULT_ENGINE_URL),
             timeout=int(os.getenv(ENV_TIMEOUT, str(DEFAULT_TIMEOUT))),
             retry_count=int(os.getenv(ENV_RETRY_COUNT, str(DEFAULT_RETRY_COUNT))),
             fallback_action=os.getenv(ENV_FALLBACK_ACTION, DEFAULT_FALLBACK_ACTION),
-            enable_cache=os.getenv(ENV_CACHE_ENABLED, "true").lower() == "true",
+            enable_cache=os.getenv(ENV_CACHE_ENABLED, "false").lower() == "true",
             cache_ttl=int(os.getenv(ENV_CACHE_TTL, str(DEFAULT_CACHE_TTL))),
             enable_debug=os.getenv(ENV_DEBUG, "false").lower() == "true",
             log_level=os.getenv(ENV_LOG_LEVEL, LOG_LEVEL_INFO),
@@ -295,8 +306,6 @@ class SecurityConfig:
         # Filter out None values
         filtered = {k: v for k, v in data.items() if v is not None}
         
-        # Ignore engine_url if present (clients shouldn't set this)
-        filtered.pop("engine_url", None)
         
         return cls(**filtered)
     
@@ -329,22 +338,22 @@ class SecurityConfig:
             )
     
     # ============================================================
-    # 🏠 ENGINE URL (Hardcoded - Clients Don't Configure This!)
+    # 🏠 ENGINE URL
     # ============================================================
     
     @staticmethod
     def get_engine_url() -> str:
         """
-        Get the security engine URL.
-        
-        The engine URL is HARDCODED in the SDK.
-        Clients should NEVER configure this.
+        Get the default security engine URL.
+
+        This static method remains for backward compatibility. Configured instances
+        expose their selected URL through the `engine_url` field.
         
         Returns:
             Security engine URL
         
         Examples:
-            >>> # Client code - automatically uses your hardcoded URL
+            >>> # Client code - gets the configured service URL
             >>> url = SecurityConfig.get_engine_url()
             >>> url
             'https://api.triansec.com'
@@ -369,6 +378,7 @@ class SecurityConfig:
         """
         return {
             "api_key": self.api_key,
+            "engine_url": self.engine_url,
             "timeout": self.timeout,
             "retry_count": self.retry_count,
             "fallback_action": self.fallback_action,
@@ -399,6 +409,7 @@ class SecurityConfig:
         """
         return {
             "TRIANSEC_API_KEY": self.api_key,
+            ENV_ENGINE_URL: self.engine_url,
             ENV_TIMEOUT: str(self.timeout),
             ENV_RETRY_COUNT: str(self.retry_count),
             ENV_FALLBACK_ACTION: self.fallback_action,
@@ -409,6 +420,11 @@ class SecurityConfig:
             ENV_LOG_FORMAT: self.log_format,
         }
     
+    def get_engine_url_masked(self) -> str:
+        """Return the engine origin for logs without query or path details."""
+        parsed = urlparse(self.engine_url)
+        return "{0}://{1}".format(parsed.scheme, parsed.netloc)
+
     def get_bypass_paths(self) -> List[str]:
         """
         Get bypass paths (with default if not set).
@@ -484,8 +500,7 @@ class SecurityConfig:
             'ts_live_xxxxx'
         """
         data = self.to_dict()
-        # Ignore engine_url if present (clients shouldn't set this)
-        overrides = {k: v for k, v in override.items() if v is not None and k != "engine_url"}
+        overrides = {k: v for k, v in override.items() if v is not None}
         data.update(overrides)
         return SecurityConfig.from_dict(data)
     
@@ -536,6 +551,12 @@ class SecurityConfig:
                 "Expected format: ts_{live|test|dev}_{48 hex characters}"
             )
         
+        parsed_engine_url = urlparse(self.engine_url)
+        if parsed_engine_url.scheme not in ("http", "https") or not parsed_engine_url.netloc:
+            errors.append("Engine URL must be an absolute HTTP or HTTPS URL")
+        elif parsed_engine_url.username or parsed_engine_url.password:
+            errors.append("Engine URL must not include credentials")
+
         if self.timeout <= 0:
             errors.append(f"Timeout must be positive: {self.timeout}")
         
@@ -586,7 +607,7 @@ class SecurityConfig:
         errors = self.get_validation_errors()
         if errors:
             raise ConfigurationError(
-                f"Invalid configuration:\n  - " + "\n  - ".join(errors)
+                "Invalid configuration:\n  - " + "\n  - ".join(errors)
             )
     
     def __repr__(self) -> str:
@@ -594,7 +615,7 @@ class SecurityConfig:
         return (
             f"SecurityConfig("
             f"api_key={self.get_masked_api_key()}, "
-            f"engine_url={self.get_engine_url()}, "
+            f"engine_url={self.get_engine_url_masked()}, "
             f"timeout={self.timeout}, "
             f"fallback_action={self.fallback_action}, "
             f"cache_enabled={self.enable_cache}, "
@@ -609,6 +630,7 @@ class SecurityConfig:
 
 def create_config(
     api_key: str,
+    engine_url: Optional[str] = None,
     timeout: Optional[int] = None,
     retry_count: Optional[int] = None,
     fallback_action: Optional[Literal["allow", "block"]] = None,
@@ -624,8 +646,7 @@ def create_config(
     """
     Create a configuration instance.
     
-    Client provides API key and optional settings.
-    Engine URL is automatically used (hardcoded in SDK).
+    Client provides an API key and optional service settings.
     
     Args:
         api_key: Client's API key (required)
@@ -654,27 +675,27 @@ def create_config(
         ...     timeout=10,
         ...     fallback_action="block"
         ... )
-        >>> config.engine_url  # Automatically uses hardcoded URL
+        >>> config.engine_url  # Uses default service URL unless overridden
         'https://api.triansec.com'
     """
     # Start with default
     config_dict = {
         "api_key": api_key,
-        "timeout": timeout or DEFAULT_TIMEOUT,
-        "retry_count": retry_count or DEFAULT_RETRY_COUNT,
-        "fallback_action": fallback_action or DEFAULT_FALLBACK_ACTION,
-        "enable_cache": enable_cache if enable_cache is not None else True,
-        "cache_ttl": cache_ttl or DEFAULT_CACHE_TTL,
-        "cache_maxsize": cache_maxsize or DEFAULT_CACHE_MAXSIZE,
-        "enable_debug": enable_debug or False,
+        "engine_url": DEFAULT_ENGINE_URL if engine_url is None else engine_url,
+        "timeout": DEFAULT_TIMEOUT if timeout is None else timeout,
+        "retry_count": DEFAULT_RETRY_COUNT if retry_count is None else retry_count,
+        "fallback_action": DEFAULT_FALLBACK_ACTION if fallback_action is None else fallback_action,
+        "enable_cache": enable_cache if enable_cache is not None else False,
+        "cache_ttl": DEFAULT_CACHE_TTL if cache_ttl is None else cache_ttl,
+        "cache_maxsize": DEFAULT_CACHE_MAXSIZE if cache_maxsize is None else cache_maxsize,
+        "enable_debug": enable_debug if enable_debug is not None else False,
         "log_level": log_level or LOG_LEVEL_INFO,
         "log_format": log_format or "text",
         "bypass_paths": bypass_paths,
     }
     
-    # Extra kwargs (ignore engine_url if present)
+    # Preserve additional options for forward compatibility.
     if kwargs:
-        kwargs.pop("engine_url", None)
         config_dict["extra"] = kwargs
     
     return SecurityConfig(**config_dict)

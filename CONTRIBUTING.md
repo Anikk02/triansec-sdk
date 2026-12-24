@@ -32,7 +32,7 @@ We use **GitHub** for:
 ## 1. Fork and Clone
 
 ```bash
-git clone https://github.com/triansec/triansec-sdk.git
+git clone https://github.com/Anikk02/triansec-sdk.git
 cd triansec-sdk
 ```
 
@@ -71,7 +71,7 @@ pytest
 Run a specific test:
 
 ```bash
-pytest tests/test_middleware.py
+pytest tests/test_client_contract.py
 ```
 
 Run with coverage:
@@ -201,14 +201,11 @@ triansec-sdk/
 │           ├── __init__.py
 │           └── response.py
 │
+├── examples/
+│   └── fastapi_app.py
 ├── tests/
-│   ├── __init__.py
-│   ├── test_cache.py
-│   ├── test_client.py
-│   ├── test_config.py
-│   ├── test_middleware.py
-│   ├── test_resolver.py
-│   └── test_utils.py
+│   ├── test_client_contract.py
+│   └── test_config.py
 │
 ├── pyproject.toml
 ├── README.md

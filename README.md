@@ -11,7 +11,7 @@
 ## ✨ Features
 
 - 🔒 **Behavior-Driven Protection** - Analyzes request patterns, not just rate limits
-- ⚡ **Fast Decision Path** - Sub-15ms latency for security decisions
+- ⚡ **Synchronous Decision Path** - Sends each protected request to the configured security service
 - 🛡️ **Adaptive Policy Engine** - Dynamically applies ALLOW, BLOCK, or THROTTLE decisions
 - 🧠 **Stateful Intelligence** - Maintains historical behavioral state per identity
 - 📊 **Explainable Decisions** - Every decision includes a human-readable reason
@@ -50,15 +50,17 @@ Sign up at [TriAnSec](https://triansec.com) and generate your API key from the d
 
 ```python
 from fastapi import FastAPI
-from triansec import TriAnSec
+from triansec import setup_security
 
 app = FastAPI()
 
-# Add security middleware
-app.add_middleware(
-    TriAnSec,
+security = setup_security(
+    app,
     api_key="ts_live_xxxxxxxxx",
-    timeout=5,
+    engine_url="https://api.triansec.com",  # Optional; defaults to the hosted service
+    timeout=1,
+    retry_count=0,  # Retries are opt-in to keep request latency predictable
+    enable_cache=False,  # Each request reaches the security service
     fallback_action="allow",
 )
 
@@ -134,11 +136,12 @@ config = SecurityConfig(
     api_key="ts_live_xxxxxxxxx",
     timeout=10,
     fallback_action="block",
-    enable_cache=True,
-    cache_ttl=600,
+    enable_cache=False,  # Keep every request observable by the security service
+    cache_ttl=300,
 )
 
-app.add_middleware(TriAnSec, config=config)
+security = TriAnSec(api_key=config.api_key, config=config)
+security.install(app)
 ```
 
 ---
@@ -148,11 +151,11 @@ app.add_middleware(TriAnSec, config=config)
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `api_key` | `str` | **Required** | Your TrianSec API key |
-| `engine_url` | `str` | Hardcoded | Security engine URL (you don't need to set this) |
+| `engine_url` | `str` | `https://api.triansec.com` | Security service base URL; set this for staging or local development |
 | `timeout` | `int` | `5` | Request timeout in seconds |
-| `retry_count` | `int` | `3` | Number of retry attempts |
+| `retry_count` | `int` | `0` | Additional retry attempts; disabled by default to avoid added latency |
 | `fallback_action` | `str` | `"allow"` | Action when engine is unreachable (`"allow"` or `"block"`) |
-| `enable_cache` | `bool` | `True` | Enable local decision caching |
+| `enable_cache` | `bool` | `False` | Optional local decision caching. Enabling it can reuse a previous decision until the cache entry expires. |
 | `cache_ttl` | `int` | `300` | Cache TTL in seconds |
 | `cache_maxsize` | `int` | `1000` | Maximum cache entries |
 | `enable_debug` | `bool` | `False` | Enable debug mode |
@@ -165,15 +168,23 @@ app.add_middleware(TriAnSec, config=config)
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `TRIANSEC_API_KEY` | Your TrianSec API key | (Required) |
-| `TRIANSEC_ENGINE_URL` | Security engine URL | `https://api.triansec.com` |
+| `TRIANSEC_ENGINE_URL` | Security service base URL | `https://api.triansec.com` |
 | `TRIANSEC_TIMEOUT` | Request timeout in seconds | `5` |
-| `TRIANSEC_RETRY_COUNT` | Number of retry attempts | `3` |
+| `TRIANSEC_RETRY_COUNT` | Number of additional retry attempts | `0` |
 | `TRIANSEC_FALLBACK_ACTION` | Fallback action (`allow` or `block`) | `allow` |
-| `TRIANSEC_CACHE_ENABLED` | Enable cache (`true` or `false`) | `true` |
-| `TRIANSEC_CACHE_TTL` | Cache TTL in seconds | `300` |
+| `TRIANSEC_CACHE_ENABLED` | Enable local decision cache (`true` or `false`) | `false` |
+| `TRIANSEC_CACHE_TTL` | Cache TTL in seconds (only when caching is enabled) | `300` |
 | `TRIANSEC_DEBUG` | Debug mode (`true` or `false`) | `false` |
 
 ---
+
+## Backend compatibility
+
+The SDK sends `POST /v1/analyze` with the API key in `X-API-Key` and a JSON body containing `request_uuid`, `request_data`, and `sdk_version`. It expects an `action` (`allow`, `block`, `throttle`, or `rate_limit`) and matching `request_uuid`, plus decision context used for response logging. The compatible backend exposes this contract in its `/v1` SDK routes.
+
+After the protected application has sent its response, the SDK sends `POST /v1/observe` as a background task with the actual response status and decision context. The backend queues the observed response for JetStream/PostgreSQL persistence before it queues current-request analysis to update Redis for subsequent requests. Details and failure limits are in [UPGRADE.md](UPGRADE.md) and the backend's `docs/phase_3_implementation.md`.
+
+The SDK does not retry requests by default and does not cache decisions by default. Retries and decision caching can be enabled explicitly; caching can reuse an earlier decision until its configured TTL expires. The post-response callback is best-effort until the backend accepts it; after acceptance, the backend uses its existing JetStream persistence flow.
 
 ## 🔒 How It Works
 
@@ -187,22 +198,23 @@ Incoming Request
 Extract Request Data (IP, User-Agent, Headers, etc.)
        │
        ▼
-Check Local Cache
+Optional Identity-Scoped Cache (off by default)
        │
        ▼
-Send to Security Engine (with API key from request)
+POST /v1/analyze (API key in X-API-Key)
        │
        ▼
-Security Engine validates API key, analyzes behavior
+Backend validates key and reads prior Redis/Lua state
        │
        ▼
-Return Decision (ALLOW / BLOCK / THROTTLE)
+Apply Decision (ALLOW / BLOCK / THROTTLE / RATE_LIMIT)
        │
-       ▼
-Apply Decision
-       │
-       ▼
-Your Application Logic
+       ├── blocked or limited: return HTTP 429
+       └── allowed: run your application
+                    │
+                    ▼
+        POST /v1/observe after response send
+        → JetStream persistence and next-request analysis
 ```
 
 ---
@@ -217,16 +229,27 @@ Your Application Logic
 
 ---
 
+## Supported runtimes
+
+| Python | ASGI framework | Install extra |
+|---|---|---|
+| 3.8–3.12 | Starlette | Core dependency |
+| 3.8–3.12 | FastAPI | `triansec[fastapi]` |
+
+CI runs the declared Python version matrix, SDK contract tests, linting, and package builds.
+
+---
+
 ## 🧪 Development
 
 ### Setup
 
 ```bash
-git clone https://github.com/triansec/triansec-sdk.git
+git clone https://github.com/Anikk02/triansec-sdk.git
 cd triansec-sdk
 python -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
-pip install -e .[dev]
+pip install -e ".[dev,fastapi]"
 ```
 
 ### Run Tests

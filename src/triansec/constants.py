@@ -10,7 +10,7 @@ from typing import List
 # ============================================================
 # 🎯 DEFAULT CONFIGURATION
 # ============================================================
-# Default engine URL (hardcoded - clients don't configure this)
+# Default hosted security service URL (can be overridden for staging/local use)
 
 DEFAULT_ENGINE_URL: str = "https://api.triansec.com" 
 # Default timeout for security engine requests (seconds)
@@ -25,7 +25,7 @@ DEFAULT_CACHE_TTL: int = 300
 DEFAULT_FALLBACK_ACTION: str = "allow"
 
 # Default number of retry attempts
-DEFAULT_RETRY_COUNT: int = 3
+DEFAULT_RETRY_COUNT: int = 0
 
 # Default retry backoff factor
 DEFAULT_RETRY_BACKOFF: float = 1.0
@@ -101,7 +101,8 @@ CONTROL_PLANE_PREFIXES: List[str] = [
 
 # Security engine API endpoints
 API_ENDPOINT_ANALYZE: str = "/v1/analyze"
-API_ENDPOINT_HEALTH: str = "/v1/health"
+API_ENDPOINT_OBSERVE: str = "/v1/observe"
+API_ENDPOINT_HEALTH: str = "/health"
 API_ENDPOINT_CONFIG: str = "/v1/config"
 API_ENDPOINT_METRICS: str = "/v1/metrics"
 API_ENDPOINT_FEEDBACK: str = "/v1/feedback"
@@ -301,8 +302,8 @@ ENV_API_KEY: str = "TRIANSEC_API_KEY"
 ENV_ENGINE_URL: str = "TRIANSEC_ENGINE_URL"
 ENV_TIMEOUT: str = "TRIANSEC_TIMEOUT"
 ENV_RETRY_COUNT: str = "TRIANSEC_RETRY_COUNT"
-ENV_FALLBACK_ACTION: str = "TRIANSEC_FALLBACK"
-ENV_CACHE_ENABLED: str = "TRIANSEC_CACHE"
+ENV_FALLBACK_ACTION: str = "TRIANSEC_FALLBACK_ACTION"
+ENV_CACHE_ENABLED: str = "TRIANSEC_CACHE_ENABLED"
 ENV_CACHE_TTL: str = "TRIANSEC_CACHE_TTL"
 ENV_DEBUG: str = "TRIANSEC_DEBUG"
 ENV_WEBSOCKET_ENABLED: str = "TRIANSEC_WEBSOCKET"
@@ -472,7 +473,7 @@ MOCK_DECISION_THROTTLE: dict = {
 # ============================================================
 
 # SDK version - will be updated on release
-SDK_VERSION: str = "0.1.3"
+SDK_VERSION: str = "0.1.4"
 
 # User-Agent for HTTP requests
 USER_AGENT_SDK: str = f"TrianSec-SDK/{SDK_VERSION}"

@@ -27,9 +27,8 @@ Usage:
 """
 
 import hashlib
-import logging
 import time
-from typing import Optional, Any, Dict, Union, List
+from typing import Optional, Any, Dict
 from threading import Lock
 from collections import OrderedDict
 
@@ -38,7 +37,6 @@ from triansec.constants import (
     DEFAULT_CACHE_MAXSIZE,
     CACHE_KEY_PREFIX_DECISION,
 )
-from triansec.exceptions import CacheError
 from triansec.logger import get_logger
 from triansec.models.response import SecurityDecision
 

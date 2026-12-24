@@ -19,9 +19,6 @@ from datetime import datetime
 from triansec.constants import (
     LOG_LEVEL_DEBUG,
     LOG_LEVEL_INFO,
-    LOG_LEVEL_WARNING,
-    LOG_LEVEL_ERROR,
-    LOG_LEVEL_CRITICAL,
     LOG_FORMAT,
     LOG_DATE_FORMAT,
     ENV_LOG_LEVEL,
